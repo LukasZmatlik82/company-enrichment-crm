@@ -1,0 +1,212 @@
+{
+  "name": "Enrich a list of company domains in Google Sheets (VAT ID, contacts, socials, tech stack)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Company domains → profiles in Google Sheets\nEvery Monday this workflow reads your sheet, sends each **new domain** to **Company Website Enrichment** on Apify and writes the profile back to the same row: legal name, VAT / company IDs, role emails, phones, LinkedIn and other socials, e-commerce platform, CMS, tech stack, careers page and open jobs.\n\n### Setup (5 minutes)\n1. Create a free Apify account and copy your API token (Console → Settings → API & Integrations).\n2. In **Enrich companies on Apify**, create a *Header Auth* credential: name `Authorization`, value `Bearer YOUR_APIFY_TOKEN`.\n3. Make a sheet with a tab **Companies** and a header row. Only `domain` is required (acme.com, https://www.acme.com or jane@acme.com all work); the other columns are created on the first run.\n4. In **Read company list** and **Write profiles**, choose your Google Sheets credential and paste the sheet URL.\n5. Run it once with **Test workflow**, then activate it.\n\nRows with a filled `enrichedAt` are skipped. Clear it to enrich a row again. Up to 200 new domains per run.\n\nCost: about $0.004 per company profile and $0.0005 per website that could not be read (Apify pay per event). 100 companies ≈ $0.40.",
+        "height": 640,
+        "width": 460
+      },
+      "id": "c3e1a2b4-5d60-4f71-9a82-a00000000001",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "name": "Every Monday at 7:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-a00000000002",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_YOUR_SHEET_ID/edit",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Companies",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "name": "Read company list",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "id": "c3e1a2b4-5d60-4f71-9a82-a00000000003",
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node (\"Run Once for All Items\"): picks the Google Sheets rows that still need a profile\n// and groups their domains into batches for Company Website Enrichment.\n// The same code is embedded in company-enrichment-sheets.json; rebuild with `node n8n/build-workflow.mjs`.\n//\n// A row is picked when its `domain` cell is filled and its `enrichedAt` cell is empty.\n// Clear `enrichedAt` to enrich a row again.\nconst MAX_DOMAINS_PER_RUN = 200; // caps the cost of one run (about $0.004 per profile)\nconst BATCH_SIZE = 25; // one Apify call per batch, well inside the 5-minute sync limit\n\nconst seen = new Set();\nconst domains = [];\nfor (const item of $input.all()) {\n    const row = item.json;\n    const domain = String(row.domain ?? row.Domain ?? row.website ?? row.Website ?? '').trim();\n    if (!domain || String(row.enrichedAt ?? '').trim()) continue;\n    const key = domain.toLowerCase();\n    if (seen.has(key)) continue;\n    seen.add(key);\n    domains.push(domain);\n    if (domains.length >= MAX_DOMAINS_PER_RUN) break;\n}\n\nconst batches = [];\nfor (let i = 0; i < domains.length; i += BATCH_SIZE) {\n    batches.push({ json: { domains: domains.slice(i, i + BATCH_SIZE) } });\n}\nreturn batches; // no rows to enrich → no items → the workflow stops here\n"
+      },
+      "name": "Pick domains to enrich",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-a00000000004",
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/cognitive_advisory~company-website-enrichment/run-sync-get-dataset-items?timeout=280",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: $json.domains, maxPagesPerDomain: 4, includeHiring: true, includePersonalEmails: false }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "name": "Enrich companies on Apify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-a00000000005",
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node (\"Run Once for All Items\"): turns Company Website Enrichment profiles into flat\n// Google Sheets rows. `domain` is the value from your sheet (the Actor returns it as `input`),\n// so \"Append or update row\" finds the right row.\n// The same code is embedded in company-enrichment-sheets.json; rebuild with `node n8n/build-workflow.mjs`.\nconst join = (list) => list.filter(Boolean).join(', ');\n\nreturn $input\n    .all()\n    .map((i) => i.json)\n    .filter((p) => p.input)\n    .map((p) => {\n        const ids = p.registrationIds ?? [];\n        const vat = ids.find((r) => r.type === 'vat');\n        const emails = (p.emails ?? []).filter((e) => e.onCompanyDomain !== false).map((e) => e.email);\n        const social = p.socialProfiles ?? {};\n        return {\n            json: {\n                domain: p.input,\n                enrichmentStatus: p.status,\n                statusDetail: p.statusDetail ?? '',\n                companyName: p.name ?? '',\n                legalName: p.legalName ?? '',\n                vatId: vat?.value ?? '',\n                companyIds: join(ids.filter((r) => r.type !== 'vat').map((r) => `${r.type} ${r.value}`)),\n                idSourceUrl: (vat ?? ids[0])?.sourceUrl ?? '',\n                address: p.address ?? '',\n                emails: join(emails),\n                phones: join((p.phones ?? []).map((x) => x.phone)),\n                linkedin: social.linkedin ?? '',\n                x: social.x ?? '',\n                facebook: social.facebook ?? '',\n                instagram: social.instagram ?? '',\n                ecommercePlatform: p.ecommercePlatform ?? '',\n                cms: p.cms ?? '',\n                technologies: join((p.technologies ?? []).map((t) => t.name)),\n                careersUrl: p.hiring?.careersUrl ?? '',\n                atsProvider: p.hiring?.atsProvider ?? '',\n                openJobs: p.hiring?.openJobs ?? '',\n                languages: join(p.languages ?? []),\n                websiteUrl: p.websiteUrl ?? '',\n                description: p.description ?? '',\n                enrichedAt: p.observedAt ?? new Date().toISOString(),\n            },\n        };\n    });\n"
+      },
+      "name": "Build sheet rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-a00000000006",
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_YOUR_SHEET_ID/edit",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Companies",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "domain"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "name": "Write profiles",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "id": "c3e1a2b4-5d60-4f71-9a82-a00000000007",
+      "position": [
+        1100,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every Monday at 7:00": {
+      "main": [
+        [
+          {
+            "node": "Read company list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read company list": {
+      "main": [
+        [
+          {
+            "node": "Pick domains to enrich",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick domains to enrich": {
+      "main": [
+        [
+          {
+            "node": "Enrich companies on Apify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich companies on Apify": {
+      "main": [
+        [
+          {
+            "node": "Build sheet rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build sheet rows": {
+      "main": [
+        [
+          {
+            "node": "Write profiles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

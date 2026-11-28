@@ -1,0 +1,197 @@
+{
+  "name": "Fill in missing HubSpot company data from each company website (phone, address, LinkedIn)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Fill in missing HubSpot company data\nEvery Monday this workflow finds HubSpot companies that have a **domain** but no **phone** or **LinkedIn page**, reads each company website with **Company Website Enrichment** on Apify, and fills in the **empty** fields: phone, address, description, LinkedIn, Facebook and X handle. Values your team entered are never overwritten.\n\n### Setup (5 minutes)\n1. Create a free Apify account and copy your API token (Console → Settings → API & Integrations).\n2. In **Enrich companies on Apify**, create a *Header Auth* credential: name `Authorization`, value `Bearer YOUR_APIFY_TOKEN`.\n3. In HubSpot, create a private app (Settings → Integrations → Private Apps) with the scopes `crm.objects.companies.read` and `crm.objects.companies.write`. In **Find companies with missing data** and **Update companies in HubSpot**, create a *HubSpot App Token* credential with its token.\n4. Optional: to also store the VAT ID, company IDs, tech stack or open jobs, create custom company properties and put their names at the top of **Build HubSpot updates**.\n5. Run it once with **Test workflow**, then activate it.\n\nUp to 100 companies per run, newest first. Each domain is tried once every 30 days, so websites without a phone number don't cost you every week.\n\nCost: about $0.004 per company profile and $0.0005 per website that could not be read (Apify pay per event). 100 companies ≈ $0.40.",
+        "height": 640,
+        "width": 460
+      },
+      "id": "c3e1a2b4-5d60-4f71-9a82-b00000000001",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "name": "Every Monday at 7:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-b00000000002",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"domain\",\n          \"operator\": \"HAS_PROPERTY\"\n        },\n        {\n          \"propertyName\": \"phone\",\n          \"operator\": \"NOT_HAS_PROPERTY\"\n        }\n      ]\n    },\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"domain\",\n          \"operator\": \"HAS_PROPERTY\"\n        },\n        {\n          \"propertyName\": \"linkedin_company_page\",\n          \"operator\": \"NOT_HAS_PROPERTY\"\n        }\n      ]\n    }\n  ],\n  \"properties\": [\n    \"domain\",\n    \"name\",\n    \"phone\",\n    \"address\",\n    \"description\",\n    \"linkedin_company_page\",\n    \"facebook_company_page\",\n    \"twitterhandle\"\n  ],\n  \"sorts\": [\n    {\n      \"propertyName\": \"createdate\",\n      \"direction\": \"DESCENDING\"\n    }\n  ],\n  \"limit\": 100\n}",
+        "options": {}
+      },
+      "name": "Find companies with missing data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-b00000000003",
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node (\"Run Once for All Items\"): takes the HubSpot companies returned by the search\n// (domain set, phone or LinkedIn page missing) and groups them into batches for Company Website Enrichment.\n// The same code is embedded in company-enrichment-hubspot.json; rebuild with `node n8n/build-workflow.mjs`.\n//\n// Companies the website can't fill (no phone on the site, blocked site) would match the search every week.\n// The workflow remembers each domain it tried and skips it for RETRY_AFTER_DAYS, so you don't pay twice.\n// (n8n keeps this memory only for active, scheduled executions, not for manual test runs.)\nconst RETRY_AFTER_DAYS = 30;\nconst BATCH_SIZE = 25;\n\nconst memory = $getWorkflowStaticData('global');\nmemory.tried = memory.tried ?? {};\nconst now = Date.now();\nconst cutoff = now - RETRY_AFTER_DAYS * 86400000;\nfor (const [domain, at] of Object.entries(memory.tried)) {\n    if (Date.parse(at) < cutoff) delete memory.tried[domain];\n}\n\nconst companies = [];\nconst seen = new Set();\nfor (const item of $input.all()) {\n    for (const c of item.json.results ?? []) {\n        const domain = String(c.properties?.domain ?? '').trim();\n        const key = domain.toLowerCase();\n        if (!domain || seen.has(key) || memory.tried[key]) continue;\n        seen.add(key);\n        companies.push({ id: c.id, domain, properties: c.properties });\n        memory.tried[key] = new Date(now).toISOString();\n    }\n}\n\nconst batches = [];\nfor (let i = 0; i < companies.length; i += BATCH_SIZE) {\n    const batch = companies.slice(i, i + BATCH_SIZE);\n    batches.push({ json: { domains: batch.map((c) => c.domain), companies: batch } });\n}\nreturn batches; // nothing new to enrich → no items → the workflow stops here\n"
+      },
+      "name": "Pick companies to enrich",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-b00000000004",
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/cognitive_advisory~company-website-enrichment/run-sync-get-dataset-items?timeout=280",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: $json.domains, maxPagesPerDomain: 4, includeHiring: true, includePersonalEmails: false }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "name": "Enrich companies on Apify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-b00000000005",
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node (\"Run Once for All Items\"): maps Company Website Enrichment profiles back to the\n// HubSpot companies they came from and builds one batch update. Only empty HubSpot fields are filled:\n// nothing your team typed in is overwritten.\n// The same code is embedded in company-enrichment-hubspot.json; rebuild with `node n8n/build-workflow.mjs`.\n//\n// Optional: create custom company properties in HubSpot (Settings → Properties → Company, single-line text)\n// and put their internal names here. Empty = not written.\nconst CUSTOM = {\n    vatId: '', // e.g. 'vat_number'\n    companyIds: '', // e.g. 'company_registration_ids'\n    technologies: '', // e.g. 'tech_stack'\n    openJobs: '', // e.g. 'open_jobs' (number property)\n};\n\nconst companies = $('Pick companies to enrich')\n    .all()\n    .flatMap((i) => i.json.companies ?? []);\nconst byDomain = new Map(companies.map((c) => [c.domain.toLowerCase(), c]));\nconst isEmpty = (v) => v === null || v === undefined || String(v).trim() === '';\nconst handle = (url) => (url ? (String(url).match(/(?:x|twitter)\\.com\\/@?([A-Za-z0-9_]{1,15})/) ?? [])[1] : undefined);\n\nconst inputs = [];\nfor (const { json: p } of $input.all()) {\n    const company = byDomain.get(String(p.input ?? '').toLowerCase());\n    if (!company || p.status !== 'ok') continue;\n    const current = company.properties ?? {};\n    const ids = p.registrationIds ?? [];\n    const found = {\n        phone: p.phones?.[0]?.phone,\n        address: p.address,\n        description: p.description,\n        linkedin_company_page: p.socialProfiles?.linkedin,\n        facebook_company_page: p.socialProfiles?.facebook,\n        twitterhandle: handle(p.socialProfiles?.x),\n    };\n    if (CUSTOM.vatId) found[CUSTOM.vatId] = ids.find((r) => r.type === 'vat')?.value;\n    if (CUSTOM.companyIds) found[CUSTOM.companyIds] = ids.filter((r) => r.type !== 'vat').map((r) => `${r.type} ${r.value}`).join(', ');\n    if (CUSTOM.technologies) found[CUSTOM.technologies] = (p.technologies ?? []).map((t) => t.name).join(', ');\n    if (CUSTOM.openJobs) found[CUSTOM.openJobs] = p.hiring?.openJobs;\n\n    const properties = {};\n    for (const [name, value] of Object.entries(found)) {\n        if (!isEmpty(value) && isEmpty(current[name])) properties[name] = String(value);\n    }\n    if (Object.keys(properties).length) inputs.push({ id: company.id, properties });\n}\n\nreturn inputs.length ? [{ json: { inputs, count: inputs.length } }] : [];\n"
+      },
+      "name": "Build HubSpot updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-b00000000006",
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies/batch/update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ inputs: $json.inputs }) }}",
+        "options": {}
+      },
+      "name": "Update companies in HubSpot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "id": "c3e1a2b4-5d60-4f71-9a82-b00000000007",
+      "position": [
+        1100,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every Monday at 7:00": {
+      "main": [
+        [
+          {
+            "node": "Find companies with missing data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find companies with missing data": {
+      "main": [
+        [
+          {
+            "node": "Pick companies to enrich",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick companies to enrich": {
+      "main": [
+        [
+          {
+            "node": "Enrich companies on Apify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich companies on Apify": {
+      "main": [
+        [
+          {
+            "node": "Build HubSpot updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HubSpot updates": {
+      "main": [
+        [
+          {
+            "node": "Update companies in HubSpot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
